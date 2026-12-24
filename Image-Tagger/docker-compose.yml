@@ -1,0 +1,36 @@
+services:
+  tagger:
+    build: .
+    image: media-tagger
+    container_name: ai-tagger
+    restart: "no"
+    environment:
+      MEDIA_ROOT: /media
+      DB_PATH: /data/library.db
+      TAGGER_REPO: ${TAGGER_REPO:-SmilingWolf/wd-vit-tagger-v3}
+      GEN_THRESHOLD: ${GEN_THRESHOLD:-0.35}
+      CHAR_THRESHOLD: ${CHAR_THRESHOLD:-0.85}
+      SCAN_INTERVAL: ${SCAN_INTERVAL:-0}
+      REINDEX: ${REINDEX:-0}
+    volumes:
+      - ${MEDIA_DIR}:/media:ro      # Bildbibliothek (nur lesend)
+      - ${ROOT_DIR}/data:/data                # hier landet library.db
+      - hf-cache:/models            # Modell-Cache, nur einmal Download
+
+  # Datenbank-Browser: http://localhost:8081
+  sqlite-web:
+    image: coleifer/sqlite-web
+    container_name: ai-db
+    restart: unless-stopped
+    depends_on:
+      - tagger
+    environment:
+      SQLITE_DATABASE: library.db
+    ports:
+      - "127.0.0.1:8081:8080"       # nur vom eigenen Rechner erreichbar
+    volumes:
+      - ${MEDIA_DIR}:/media:ro      # Bildbibliothek (nur lesend)
+      - ./data:/data
+
+volumes:
+  hf-cache:

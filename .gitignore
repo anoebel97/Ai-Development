@@ -1,0 +1,11 @@
+# Lokale Konfiguration (aus .env.init erzeugen)
+.env
+
+# Generierte Datenbank des Image-Taggers
+data/*.db
+data/*.db-shm
+data/*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]

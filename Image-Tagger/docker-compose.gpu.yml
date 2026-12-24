@@ -1,0 +1,20 @@
+services:
+  tagger:
+    build: .
+    image: media-tagger
+    container_name: media-tagger
+    restart: "no"
+    environment:
+      MEDIA_ROOT: /media
+      DB_PATH: /data/library.db
+      TAGGER_REPO: ${TAGGER_REPO:-SmilingWolf/wd-vit-tagger-v3}
+      GEN_THRESHOLD: ${GEN_THRESHOLD:-0.35}
+      CHAR_THRESHOLD: ${CHAR_THRESHOLD:-0.85}
+      SCAN_INTERVAL: ${SCAN_INTERVAL:-0}
+    volumes:
+      - ${MEDIA_DIR}:/media:ro      # Bildbibliothek (nur lesend)
+      - ./data:/data                # hier landet library.db
+      - hf-cache:/models            # Modell-Cache, nur einmal Download
+
+volumes:
+  hf-cache:

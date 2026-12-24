@@ -1,0 +1,52 @@
+services:
+  searxng:
+    image: searxng/searxng:latest
+    container_name: ai-websearch
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://localhost:8080/
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?SEARXNG_SECRET in .env setzen}
+      - SEARXNG_IMAGE_PROXY=true
+    networks:
+      - ai-net
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:main
+    container_name: ai-web
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    volumes:
+      - open-webui-data:/app/backend/data
+      - ${MEDIA_DIR}:/media:ro      # derselbe Ordner wie MEDIA_DIR beim Tagger
+      - ${ROOT_DIR}/data:/library   # dort liegt library.db
+    environment:
+      # Web-Suche
+      - ENABLE_RAG_WEB_SEARCH=True
+      - RAG_WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
+      - RAG_WEB_SEARCH_RESULT_COUNT=3
+      - RAG_WEB_SEARCH_CONCURRENT_REQUESTS=5
+      - BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=True
+      # Verbindung zu Pipelines
+      - PIPELINES_URL=http://pipelines:9099
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - searxng
+    networks:
+      - ai-net
+
+networks:
+  ai-net:
+    driver: bridge
+
+volumes:
+  open-webui-data:
+    external: true
+    name: localai_open-webui-data
+  pipelines-data:
