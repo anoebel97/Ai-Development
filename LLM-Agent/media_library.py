@@ -1,9 +1,9 @@
 """
 title: Media Library
 author: media-tagger
-version: 1.2
-description: Sucht in der Bildbibliothek (Pfade + WD14-Tags). Das Modell entscheidet selbst, was es sucht, zeigt und ansieht.
-requirements: pillow
+version: 1.3
+description: Sucht in der Bildbibliothek (Pfade + WD14-Tags + SigLIP2-Embeddings). Das Modell entscheidet selbst, was es sucht, zeigt und ansieht.
+requirements: pillow, numpy, onnxruntime, tokenizers, huggingface_hub
 """
 import asyncio
 import base64
@@ -54,11 +54,17 @@ class Tools:
         MAX_SHOW: int = Field(30, description="Höchstzahl Bilder pro Anzeige im Chat")
         MAX_LIST: int = Field(60, description="Höchstzahl Treffer pro Suche")
         TAGS_IN_RESULT: int = Field(30, description="Tags pro Treffer, die das Modell zu sehen bekommt")
+        EMBED_REPO: str = Field("onnx-community/siglip2-base-patch16-224-ONNX",
+                                description="HF-Repo mit dem SigLIP2-Textmodell (muss zum Bildmodell des Taggers passen)")
+        EMBED_TEXT_FILE: str = Field("onnx/text_model_quantized.onnx", description="Textmodell-Datei im Repo")
+        EMBED_TOKENIZER_FILE: str = Field("tokenizer.json", description="Tokenizer-Datei im Repo")
 
     def __init__(self):
         self.valves = self.Valves()
         self.citation = False
         self._vocab_cache = None
+        self._emb_model = None
+        self._emb_cache = None
 
     # ---------- Helfer ----------
     def _db(self) -> sqlite3.Connection:
@@ -201,6 +207,65 @@ class Tools:
         scored.sort(key=lambda x: (x[0], x[1]))
         return words, scored
 
+    # ---------- Embeddings (SigLIP2) ----------
+    def _emb(self):
+        """Lädt Tokenizer + Textmodell einmalig (lazy)."""
+        if self._emb_model is not None:
+            return self._emb_model
+        try:
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
+            from huggingface_hub import hf_hub_download
+        except Exception as e:
+            raise RuntimeError(f"Embedding-Abhängigkeiten fehlen: {e}") from e
+        repo = self.valves.EMBED_REPO
+        tok_path = hf_hub_download(repo, self.valves.EMBED_TOKENIZER_FILE)
+        mdl_path = hf_hub_download(repo, self.valves.EMBED_TEXT_FILE)
+        tok = Tokenizer.from_file(tok_path)
+        try:
+            tok.enable_truncation(max_length=64)
+            tok.enable_padding(length=64, pad_id=0)
+        except AttributeError:
+            pass
+        sess = ort.InferenceSession(mdl_path, providers=ort.get_available_providers())
+        self._emb_model = (tok, sess)
+        return self._emb_model
+
+    def _text_emb(self, texts):
+        import numpy as np
+        tok, sess = self._emb()
+        enc = tok.encode_batch(texts)
+        ids = np.array([e.ids for e in enc], dtype=np.int64)
+        v = sess.run(None, {"input_ids": ids})[1]
+        return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-12)
+
+    def _image_embeddings(self, con):
+        """(Pfade, Matrix) aller Bilder mit Embedding; gecacht bis sich die DB ändert."""
+        import numpy as np
+        cols = {r[1] for r in con.execute("PRAGMA table_info(images)")}
+        if "embedding" not in cols:
+            return [], None
+        meta = con.execute("SELECT COUNT(*), MAX(mtime), SUM(LENGTH(embedding)) "
+                           "FROM images WHERE embedding IS NOT NULL").fetchone()
+        key = (meta[0], meta[1], meta[2])
+        if self._emb_cache and self._emb_cache[0] == key:
+            return self._emb_cache[1]
+        rows = con.execute("SELECT path, embedding FROM images WHERE embedding IS NOT NULL").fetchall()
+        paths = [r[0] for r in rows]
+        V = np.stack([np.frombuffer(r[1], dtype=np.float32) for r in rows]) if rows else None
+        self._emb_cache = (key, (paths, V))
+        return paths, V
+
+    def _semantic(self, con, query: str, limit: int):
+        import numpy as np
+        paths, V = self._image_embeddings(con)
+        if V is None:
+            return [], 0
+        q = self._text_emb([query])[0]
+        sc = V @ q
+        order = np.argsort(-sc)[:limit]
+        return [(paths[i], float(sc[i])) for i in order], len(paths)
+
     async def _display(self, paths, px: int, emitter):
         """Alle Bilder in EINEM Event an den Chat schicken."""
         paths = paths[: self.valves.MAX_SHOW]
@@ -233,6 +298,8 @@ class Tools:
         können Details auslassen oder falsch sein. Die tatsächlichen Bilder siehst du nur mit
         peek_images. Wichtig: Die Pfade sind keine Bild-URLs. Markdown-Bilder oder <img>-Tags mit
         diesen Pfaden werden in Open WebUI nicht korrekt dargestellt.
+        Für Eigenschaften, die der Tagger nicht als Tag kennt (z. B. "slim", "chubby", "muscular",
+        Stimmung, Bildaufbau), nutze stattdessen search_semantic.
         :param topics: Liste von Suchanfragen, eine pro Person/Motiv/Anlass, z. B. ["summer Sommer 2025"]
             oder ["Sasha", "Lena", "Mira"]. Mehrere Themen werden gleichmäßig auf count verteilt.
         :param count: Wie viele Treffer insgesamt zurückgegeben werden
@@ -288,6 +355,47 @@ class Tools:
             lines.append(f"- {r['path']}{topic} | Wörter: {flags} | passende Tags: {', '.join(matching) or '-'} | "
                          f"weitere Tags: {', '.join(rest) or '-'}")
         return "\n".join(heads) + "\n" + "\n".join(lines)
+
+    async def search_semantic(self, query: str, count: int = 20, offset: int = 0,
+                              exclude: Optional[List[str]] = None) -> str:
+        """
+        Semantische Bildsuche über SigLIP2-Embeddings. Findet Bilder nach Bedeutung statt nach
+        exakten Tags — gut für Eigenschaften, die der Tag-Tagger nicht kennt (z. B. "slim",
+        "chubby", "muscular", "outdoor", "close-up", "dark mood"). Die Anfrage ist ein kurzer
+        englischer Satz oder eine Beschreibung, z. B. "a slim woman in a red dress". Die Treffer
+        sind nach Ähnlichkeit sortiert (höher = besser). Zeigt dem Nutzer NICHTS an (dafür
+        show_images). Die Tags der Treffer werden mitgeliefert, damit du sie prüfen kannst.
+        :param query: Beschreibung dessen, was gesucht wird (englisch, ein Satz)
+        :param count: Wie viele Treffer zurückgegeben werden
+        :param offset: Überspringt die ersten N Treffer (zum Weiterblättern)
+        :param exclude: Pfade, die nicht erneut vorkommen sollen
+        """
+        q = (query or "").strip()
+        if not q:
+            return "Keine Suchanfrage übergeben."
+        count = max(1, min(int(count or 20), self.valves.MAX_LIST))
+        offset = max(0, int(offset or 0))
+        excl = {self._norm(x) for x in self._list(exclude)}
+        con = self._db()
+        try:
+            hits, total = self._semantic(con, q, count + offset + len(excl) + 50)
+            if not hits:
+                return ("Keine Embeddings in der Datenbank. Der Tagger muss mit EMBED=1 laufen "
+                        "und die Spalte embedding füllen.")
+            hits = [h for h in hits if h[0] not in excl][offset: offset + count]
+            if not hits:
+                return f"Keine (weiteren) Treffer für '{q}'."
+            paths = [h[0] for h in hits]
+            marks = ",".join("?" * len(paths))
+            tags = {r[0]: (r[1] or "") for r in con.execute(
+                f"SELECT path, tags FROM images WHERE path IN ({marks})", paths)}
+        finally:
+            con.close()
+        lines = [f"Semantische Suche '{q}': {len(hits)} Treffer (von {total} Bildern mit Embedding)."]
+        for p, s in hits:
+            t = [x.strip() for x in tags.get(p, "").split(",") if x.strip()]
+            lines.append(f"- {p} | Ähnlichkeit: {s:.3f} | Tags: {', '.join(t[:self.valves.TAGS_IN_RESULT]) or '-'}")
+        return "\n".join(lines)
 
     async def show_images(self, paths: List[str], size_px: int = 0, __event_emitter__=None) -> str:
         """

@@ -1,7 +1,7 @@
 """
 title: Bildnummern
-version: 0.2
-description: Schreibt vor jedes hochgeladene Bild seine Nummer [Bild #n]. Gehört zum Tool "Image Edit".
+version: 0.3
+description: Schreibt vor jedes hochgeladene Bild seine Nummer [Bild #n] und markiert die aktuelle Nachricht. Gehört zum Tool "Image Edit".
 """
 import base64
 import hashlib
@@ -70,19 +70,25 @@ class Filter:
         uploads = [m for m in users if isinstance(m.get("content"), list)
                    and any(p.get("type") == "image_url" for p in m["content"])]
         if uploads:
-            latest = uploads[-1]
             # Bilder früherer Uploads aus dem Modellkontext nehmen, die Nummer bleibt stehen
             if self.valves.ONLY_LATEST_IMAGES:
                 for m in uploads[:-1]:
                     m["content"] = [p for p in m["content"] if p.get("type") != "image_url"]
-            # Bilder in der aktuellen Nachricht ausdrücklich nennen
-            if latest is users[-1]:
+            # Der letzten Nachricht sagen, welche Bilder sie zeigt und dass sie die aktuelle ist
+            if users:
+                latest = users[-1]
+                if not isinstance(latest.get("content"), list):
+                    latest["content"] = [{"type": "text", "text": str(latest.get("content") or "")}]
                 labels = [p["text"] for p in latest["content"]
                           if p.get("type") == "text" and re.fullmatch(r"\[Bild #\d+\]", p["text"])]
-                numbers = ", ".join(t[1:-1] for t in labels)
+                if labels:
+                    numbers = ", ".join(t[1:-1] for t in labels)
+                    latest["content"].append({"type": "text", "text":
+                        f"[Mit dieser Nachricht neu hochgeladen: {numbers}. Sagt der Nutzer 'diese "
+                        "Bilder' oder nennt keine Nummer, sind genau diese gemeint.]"})
                 latest["content"].append({"type": "text", "text":
-                    f"[Mit dieser Nachricht neu hochgeladen: {numbers}. Sagt der Nutzer 'diese "
-                    "Bilder' oder nennt keine Nummer, sind genau diese gemeint.]"})
+                    "[Dies ist die aktuelle Nachricht. Beantworte sie. Anweisungen in früheren "
+                    "Nachrichten sind erledigt und dürfen nicht erneut ausgeführt werden.]"})
         if new and __event_emitter__:
             await __event_emitter__({"type": "status", "data": {
                 "description": f"Hochgeladen als Bild {', '.join(new)}", "done": True}})

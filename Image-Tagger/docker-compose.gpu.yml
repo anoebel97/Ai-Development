@@ -11,6 +11,9 @@ services:
       GEN_THRESHOLD: ${GEN_THRESHOLD:-0.35}
       CHAR_THRESHOLD: ${CHAR_THRESHOLD:-0.85}
       SCAN_INTERVAL: ${SCAN_INTERVAL:-0}
+      EMBED: ${EMBED:-1}
+      EMBED_REPO: ${EMBED_REPO:-onnx-community/siglip2-base-patch16-224-ONNX}
+      EMBED_FILE: ${EMBED_FILE:-onnx/vision_model_quantized.onnx}
     volumes:
       - ${MEDIA_DIR}:/media:ro      # Bildbibliothek (nur lesend)
       - ./data:/data                # hier landet library.db

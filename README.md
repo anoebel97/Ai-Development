@@ -23,13 +23,14 @@ Taggt alle Bilder innerhalb eines Ordners mit Danbooru-Tags und speichert alles 
 Pfadnamen in einer SQLite-Datenbank. Diese Datenbank dient als Index, um eine Medienbibliothek
 durchsuchen zu können.
 
-Indexiert werden drei Dinge pro Bild:
+Indexiert werden vier Dinge pro Bild:
 
 | Spalte | Inhalt |
 | --- | --- |
 | `path` | Pfad jedes Bildes, relativ zum Medienordner |
 | `tags` | Danbooru-Tags (General-Tags), die das Modell erkennt |
 | `characters` | erkannte Charaktere im Bild |
+| `embedding` | SigLIP2-Bild-Embedding (768 × float32, L2-normalisiert, als BLOB) |
 
 - [index_tags.py](Image-Tagger/index_tags.py) – lädt ein WD14-Tagger-Modell (ONNX) von Hugging
   Face, läuft rekursiv durch den Medienordner und schreibt die Tags in die Tabellen `images` und
@@ -40,7 +41,13 @@ Indexiert werden drei Dinge pro Bild:
   Bei `0` wird einmalig gescannt und beendet, bei einem Wert größer `0` wird im Abstand dieser
   Sekunden erneut gescannt.
 - Konfiguration über Umgebungsvariablen: `MEDIA_ROOT`, `DB_PATH`, `TAGGER_REPO`,
-  `GEN_THRESHOLD`, `CHAR_THRESHOLD`, `SCAN_INTERVAL`, `REINDEX`.
+  `GEN_THRESHOLD`, `CHAR_THRESHOLD`, `SCAN_INTERVAL`, `REINDEX`, `EMBED`, `EMBED_REPO`,
+  `EMBED_FILE`.
+- `EMBED=1` (Standard) berechnet zusätzlich pro Bild ein SigLIP2-Embedding
+  (`onnx-community/siglip2-base-patch16-224-ONNX`, quantisiertes Vision-Modell) und legt es in
+  der Spalte `embedding` ab. Die Spalte wird bei bestehenden Datenbanken automatisch per
+  `ALTER TABLE` ergänzt; fehlende Embeddings werden beim nächsten Scan nachgetragen, ohne die
+  Tags neu zu berechnen. `EMBED=0` schaltet das Embedding ab.
 - `CHAR_THRESHOLD` in der [.env](.env) legt fest, ab welcher Wahrscheinlichkeit ein Charakter als
   erkannt gilt. Höher = strenger, es werden weniger Charaktere zugeordnet.
 - Der Tagger kann mit oder ohne GPU gestartet werden:
@@ -67,22 +74,35 @@ Dafür gibt es den ComfyUI-Workflow
 [QwenMultiImageEdit.json](Stable-Diffusion/image/QwenMultiImageEdit.json), der Qwen Image Edit
 nutzt und im API-Format in die Valve `WORKFLOW_JSON` kopiert wird.
 
-Das Tool bietet drei Funktionen:
+Das Tool bietet vier Funktionen:
 
 1. `edit_image` – bearbeitet ein einzelnes Bild. Das LLM schreibt den Prompt selbst, referenziert
    das Bild dynamisch über seine Nummer (siehe `image_number_filter`) und gibt zusätzlich das
    gewünschte Bildformat an (z. B. HD, Querformat).
 2. `combine_images` – kombiniert zwei Bilder, ebenfalls über Referenznummern. Gleiche Eingaben
    wie bei `edit_image`.
-3. `peek_chat_images` – betrachtet erzeugte Bilder oder Bilder aus dem Chat.
+3. `improve_image` – bessert ein Ergebnis nach, mit dem das LLM nicht zufrieden ist. Läuft wie
+   `edit_image`, verlangt aber einen **geänderten** Prompt: Das Tool merkt sich zu jedem Ergebnis,
+   mit welchem Prompt es erzeugt wurde (inklusive der Kette vorheriger Versuche), und lehnt einen
+   bereits verwendeten Prompt ab. So kann das LLM nicht denselben Versuch wiederholen.
+4. `peek_chat_images` – betrachtet Bilder, die das LLM gerade nicht sieht (z. B. ältere Uploads,
+   die aus dem Kontext gefallen sind) oder wenn unklar ist, welche Nummer gemeint ist. Für das
+   Ergebnis eines eigenen Edits ist es nicht nötig: Das kommt direkt im Tool-Ergebnis mit.
 
 Das Tool prüft die Ergebnisse kritisch und startet normalerweise einen Zweitversuch, wenn das
 Bild nicht den Anforderungen aus dem Chat entspricht (begrenzt durch `MAX_RETRIES`). Die
 Ergebnisse werden über das Tool angezeigt, **nicht** über das LLM.
 
+Den Fortschritt verfolgt das Tool über den WebSocket von ComfyUI (`/ws`), sodass der Nutzer
+während der Bearbeitung den aktuellen Schritt sieht. Dafür wird das Paket `websockets` benötigt
+(im Funktionskopf als `requirements` hinterlegt). Fehlt es oder kommt keine Verbindung zustande,
+fällt das Tool automatisch auf das Abfragen von `/history` zurück.
+
 Dazu gehört das Modell `Imageing` aus [WG/models.json](WG/models.json). Sein Systemprompt sagt
-dem LLM, dass es das Tool benutzen soll, Bilder im Chat Nummern tragen und es Ergebnisse streng
-prüfen und bei Bedarf mit konkreterem Prompt erneut aufrufen soll.
+dem LLM, dass es das Tool benutzen soll, Bilder im Chat Nummern tragen und es das Ergebnis eines
+Edits direkt im Tool-Ergebnis prüfen und bei Abweichung mit `improve_image` und geändertem Prompt
+nachbessern soll. Außerdem stellt er klar, dass immer die aktuelle Nachricht zuerst zu beantworten
+ist: Ist sie eine Frage, antwortet das LLM in Text und ruft kein Tool auf.
 
 ### image_number_filter
 
@@ -90,7 +110,9 @@ prüfen und bei Bedarf mit konkreterem Prompt erneut aufrufen soll.
 aus dem Chatverlauf. Jedes Bild bekommt eine Nummer, sobald es im Chat landet – hochgeladene
 Bilder, Bilder aus dem ComfyUI-Tool und auch Bilder, die das LLM als ungeeignet zurückstellt.
 Die Bilder werden im Backend im Ordner `/edit_image` gespeichert. Ältere Uploads werden aus dem
-Modellkontext genommen, die Nummer bleibt erhalten.
+Modellkontext genommen, die Nummer bleibt erhalten. Die letzte Nachricht wird ausdrücklich als
+aktuelle markiert, damit das LLM eine Rückfrage beantwortet und nicht eine ältere Bildanweisung
+erneut ausführt.
 
 ### media_library
 
@@ -102,6 +124,15 @@ Image-Tagger. Es liest die `library.db` (nur lesend) und bietet drei Funktionen:
 2. `peek_images` – das LLM schaut sich die Bilder intern an, **ohne** sie anzuzeigen, um zu
    prüfen, welches Bild aus der Suche am besten geeignet ist.
 3. `show_images` – zeigt bis zu 8 Bilder an, die das LLM als geeignet empfindet.
+
+Dazu kommt `search_semantic`: eine semantische Suche über die SigLIP2-Embeddings aus der Spalte
+`embedding`. Sie findet Bilder nach Bedeutung statt nach exakten Tags und ist damit auch für
+Eigenschaften geeignet, die der Tagger nicht als Tag kennt (z. B. "slim", "chubby", "muscular",
+Stimmung, Bildaufbau). Die Anfrage ist ein kurzer englischer Satz; die Treffer werden nach
+Ähnlichkeit sortiert und mit ihren Tags zurückgegeben. Das Tool lädt dafür das Textmodell
+(`onnx/text_model_quantized.onnx`) und den Tokenizer aus demselben HF-Repo wie der Tagger
+(`EMBED_REPO`); die Abhängigkeiten `numpy`, `onnxruntime`, `tokenizers` und `huggingface_hub`
+sind in Open WebUI bereits vorhanden.
 
 Zusätzlich gibt es Werkzeuge wie `browse_folder`, `find_files` und `lookup_tags` (vorhandene Tags
 nachschlagen). Geplant ist, `peek_images` mit `image_number_filter` zu verbinden, um auch alte

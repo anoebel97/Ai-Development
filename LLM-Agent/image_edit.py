@@ -1,7 +1,8 @@
 """
 title: Image Edit
-version: 0.3
-description: Bilder im Chat ansehen, bearbeiten und kombinieren (ComfyUI).
+version: 0.5
+description: Bilder im Chat ansehen, bearbeiten, nachbessern und kombinieren (ComfyUI).
+requirements: pillow, websockets
 """
 import asyncio
 import base64
@@ -17,6 +18,11 @@ from pathlib import Path
 import httpx
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel, Field
+
+try:
+    import websockets
+except ImportError:  # ohne das Paket läuft die Bearbeitung über Polling
+    websockets = None
 
 
 # ---------- Bilder des Chats: 1.png, 2.png, ... in zeitlicher Reihenfolge ----------
@@ -43,6 +49,51 @@ def _add(folder: Path, index: dict, data: bytes) -> int:
     index["images"].append(_sha(data))
     (folder / "index.json").write_text(json.dumps(index))
     return nr
+
+
+def _norm_prompt(prompt: str) -> str:
+    """Vergleichsform eines Prompts: Groß-/Kleinschreibung und Leerraum egal."""
+    return " ".join((prompt or "").lower().split())
+
+
+_CHAT_NUMBER_RE = re.compile(
+    r"\b(?P<word>bild(?:nummer)?|image|picture|photo)\s*#?\s*(?P<num>\d+)\b"
+    r"|#\s*\d+",
+    re.IGNORECASE,
+)
+
+
+def _clean_prompt(prompt: str) -> str:
+    """Entfernt Chat-Bildnummern aus dem Prompt; ComfyUI kennt diese Nummern nicht.
+    "image 1" und "image 2" bleiben stehen, weil der Workflow sie als Bezug nutzt."""
+    def drop(match):
+        word = (match.group("word") or "").lower()
+        if word in ("image", "picture", "photo") and int(match.group("num")) <= 2:
+            return match.group(0)
+        return " "
+
+    text = _CHAT_NUMBER_RE.sub(drop, prompt or "")
+    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    return text.strip(" ,;:-")
+
+
+def _remember_prompt(index: dict, nr: int, prompt: str) -> None:
+    """Merkt sich, mit welchem Prompt ein Bild erzeugt wurde."""
+    index.setdefault("prompts", {})[str(nr)] = prompt
+
+
+def _used_prompts(index: dict, nr: int) -> list:
+    """Alle Prompts, mit denen dieses Bild (oder ein daraus entstandenes) erzeugt wurde."""
+    prompts = index.get("prompts") or {}
+    out, seen, current = [], set(), nr
+    while current and str(current) not in seen:
+        seen.add(str(current))
+        prompt = prompts.get(str(current))
+        if prompt:
+            out.append(prompt)
+        current = (index.get("parents") or {}).get(str(current))
+    return out
 
 
 async def _load_chat(state_dir: str, chat_id: str, messages):
@@ -103,6 +154,49 @@ def _size(fmt: str):
     return tuple(max(256, min(int(x), 2048)) // 16 * 16 for x in match.groups())
 
 
+async def _ws_wait(client: httpx.AsyncClient, base_url: str, client_id: str, prompt_id: str,
+                   emitter) -> str:
+    """Verfolgt den Auftrag über den ComfyUI-WebSocket und meldet den Fortschritt.
+    Rückgabe: "done", eine Fehlermeldung oder "unavailable" (dann wird gepollt)."""
+    if websockets is None:
+        return "unavailable"
+    url = re.sub(r"^http", "ws", base_url.rstrip("/")) + f"/ws?clientId={client_id}"
+    try:
+        async with websockets.connect(url, max_size=None, open_timeout=10) as ws:
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=15)
+                except asyncio.TimeoutError:
+                    # Stille (z. B. Modell lädt): prüfen, ob der Auftrag schon fertig ist
+                    if prompt_id in (await client.get(f"/history/{prompt_id}")).json():
+                        return "done"
+                    continue
+                if isinstance(raw, bytes):
+                    continue  # Vorschaubilder ignorieren
+                msg = json.loads(raw)
+                data = msg.get("data") or {}
+                if data.get("prompt_id") not in (None, prompt_id):
+                    continue
+                kind = msg.get("type")
+                if kind == "execution_start":
+                    if emitter:
+                        await emitter({"type": "status", "data": {
+                            "description": "ComfyUI bearbeitet das Bild ...", "done": False}})
+                elif kind == "progress":
+                    if emitter:
+                        await emitter({"type": "status", "data": {
+                            "description": f"ComfyUI: Schritt {data.get('value')}/{data.get('max')}",
+                            "done": False}})
+                elif kind == "executing" and data.get("node") is None:
+                    return "done"
+                elif kind == "execution_error":
+                    return data.get("exception_message") or "unbekannter Fehler"
+                elif kind == "execution_interrupted":
+                    return "Auftrag wurde in ComfyUI abgebrochen."
+    except Exception:
+        return "unavailable"
+
+
 class Tools:
     class Valves(BaseModel):
         COMFY_URL: str = Field("http://192.168.0.2:8188", description="ComfyUI auf PC 2")
@@ -124,8 +218,9 @@ class Tools:
                                __chat_id__: str = None) -> str:
         """
         Lässt dich die Bilder dieses Chats ansehen (hochgeladene und erzeugte). Jedes trägt oben
-        links seine Nummer (#1, #2, ...). Rufe das auf, wenn du nicht sicher weißt, welche Nummer
-        der Nutzer meint.
+        links seine Nummer (#1, #2, ...). Nötig für Bilder, die du gerade nicht siehst (z. B.
+        ältere Uploads, die aus dem Kontext gefallen sind), oder wenn unklar ist, welche Nummer
+        der Nutzer meint. Das Ergebnis deines eigenen Edits siehst du schon im Tool-Ergebnis.
         :param number: Nummer eines Bildes, oder 0 für eine Übersicht aller Bilder
         """
         try:
@@ -151,10 +246,10 @@ class Tools:
                          __event_emitter__=None) -> str:
         """
         Bearbeitet EIN Bild des Chats. Du bekommst das Ergebnis mit seiner neuen Nummer zu sehen.
-        Erfüllt es den Wunsch nicht, rufe erneut auf: mit derselben Eingabenummer und einem
-        konkreteren Prompt.
+        Prüfe das Ergebnis. Passt es nicht, bessere es mit improve_image nach (nicht mit edit_image).
         :param number: Nummer des Eingabebildes (bei Zweifel zuerst peek_chat_images)
-        :param prompt: Bearbeitungsanweisung auf Englisch
+        :param prompt: Bearbeitungsanweisung auf Englisch. Nenne darin KEINE Bildnummern
+            ("Bild #3", "#4") – ComfyUI kennt sie nicht. Beschreibe das Motiv in Worten.
         :param format: Bildformat des Ergebnisses: "original" (wie das erste Eingabebild), "quer",
             "hoch", "quadrat" oder eine Größe wie "1920x1088". Nimm "quer", wenn mehrere Figuren
             nebeneinander Platz brauchen.
@@ -171,7 +266,8 @@ class Tools:
         sehen. Erfüllt es den Wunsch nicht, rufe erneut mit denselben Nummern auf.
         :param first: Nummer von "image 1", bestimmt das Format des Ergebnisses
         :param second: Nummer von "image 2"
-        :param prompt: Anweisung auf Englisch, verweist auf "image 1" und "image 2"
+        :param prompt: Anweisung auf Englisch, verweist auf "image 1" und "image 2". Nenne darin
+            KEINE Chat-Nummern ("Bild #3", "#4") – ComfyUI kennt sie nicht.
         :param format: Bildformat des Ergebnisses: "original" (wie das erste Eingabebild), "quer",
             "hoch", "quadrat" oder eine Größe wie "1920x1088". Nimm "quer", wenn mehrere Figuren
             nebeneinander Platz brauchen.
@@ -179,7 +275,25 @@ class Tools:
         return await self._generate([first, second], prompt, format, __messages__, __chat_id__,
                                     __message_id__, __event_emitter__)
 
-    async def _generate(self, numbers, prompt, fmt, messages, chat_id, message_id, emitter):
+    async def improve_image(self, number: int, prompt: str, format: str = "original",
+                            __messages__: list = None, __chat_id__: str = None,
+                            __message_id__: str = None, __event_emitter__=None) -> str:
+        """
+        Bessert ein Ergebnis nach, mit dem du nicht zufrieden bist. Rufe das auf, wenn das Ergebnis
+        den Wunsch noch nicht erfüllt. Der Prompt muss sich vom vorherigen unterscheiden: beschreibe
+        konkret, was falsch ist und was stattdessen gelten soll. Ein unveränderter Prompt wird
+        abgelehnt.
+        :param number: Nummer des Bildes, das nachgebessert werden soll (das Ergebnis des letzten Edits)
+        :param prompt: Neuer, geänderter Prompt auf Englisch, der den Fehler behebt. Nenne darin
+            KEINE Bildnummern ("Bild #3", "#4") – ComfyUI kennt sie nicht.
+        :param format: Bildformat des Ergebnisses: "original" (wie das erste Eingabebild), "quer",
+            "hoch", "quadrat" oder eine Größe wie "1920x1088".
+        """
+        return await self._generate([number], prompt, format, __messages__, __chat_id__,
+                                    __message_id__, __event_emitter__, improve=True)
+
+    async def _generate(self, numbers, prompt, fmt, messages, chat_id, message_id, emitter,
+                        improve: bool = False):
         try:
             v = self.valves
             key = message_id or chat_id
@@ -189,7 +303,18 @@ class Tools:
             total = len(index["images"])
             if any(not 1 <= n <= total for n in numbers):
                 return f"Ungültige Nummer. Vorhanden: {total} Bilder. Sieh sie mit peek_chat_images an."
+            if improve:
+                used = {_norm_prompt(p) for p in _used_prompts(index, numbers[0])}
+                if _norm_prompt(prompt) in used:
+                    return ("Dieser Prompt wurde für dieses Bild schon verwendet. Beschreibe konkret, "
+                            "was am Ergebnis falsch ist, und ändere den Prompt entsprechend.")
             self._calls[key] = self._calls.get(key, 0) + 1
+
+            # Chat-Nummern gehören nicht in den Prompt: ComfyUI kennt sie nicht
+            prompt = _clean_prompt(prompt)
+            if not prompt:
+                return ("Der Prompt enthält nur Bildnummern. Beschreibe in Worten, was geändert "
+                        "werden soll (ComfyUI kennt die Chat-Nummern nicht).")
 
             if not v.WORKFLOW_JSON.strip():
                 return "Fehler: Die Valve WORKFLOW_JSON ist leer."
@@ -218,24 +343,35 @@ class Tools:
                     r.raise_for_status()
                     wf[node]["inputs"]["image"] = r.json()["name"]
 
-                r = await client.post("/prompt", json={"prompt": wf})
+                client_id = uuid.uuid4().hex
+                r = await client.post("/prompt", json={"prompt": wf, "client_id": client_id})
                 if r.status_code != 200:
                     return f"ComfyUI lehnt den Workflow ab: {r.text[:500]}"
                 prompt_id = r.json()["prompt_id"]
-                for _ in range(300):  # bis ca. 10 Minuten
-                    await asyncio.sleep(2)
-                    history = (await client.get(f"/history/{prompt_id}")).json()
-                    if prompt_id in history:
-                        break
-                else:
-                    return "Fehler: Zeitüberschreitung bei ComfyUI."
-                output = history[prompt_id].get("outputs", {}).get(v.OUTPUT_NODE_ID)
+
+                # Fortschritt über den WebSocket; ohne Verbindung klassisch pollen
+                result = await _ws_wait(client, v.COMFY_URL, client_id, prompt_id, emitter)
+                if result == "unavailable":
+                    for _ in range(300):  # bis ca. 10 Minuten
+                        await asyncio.sleep(2)
+                        if prompt_id in (await client.get(f"/history/{prompt_id}")).json():
+                            break
+                    else:
+                        return "Fehler: Zeitüberschreitung bei ComfyUI."
+                elif result != "done":
+                    return f"ComfyUI-Fehler: {result}"
+
+                history = (await client.get(f"/history/{prompt_id}")).json()
+                output = history.get(prompt_id, {}).get("outputs", {}).get(v.OUTPUT_NODE_ID)
                 if not output:
-                    return f"ComfyUI-Fehler: {str(history[prompt_id].get('status'))[:500]}"
+                    return f"ComfyUI-Fehler: {str(history.get(prompt_id, {}).get('status'))[:500]}"
                 r = await client.get("/view", params=output["images"][0])
                 r.raise_for_status()
 
             nr = _add(folder, index, r.content)
+            _remember_prompt(index, nr, prompt)
+            index.setdefault("parents", {})[str(nr)] = numbers[0]
+            (folder / "index.json").write_text(json.dumps(index))
             url = "data:image/png;base64," + base64.b64encode(r.content).decode()
             await emitter({"type": "files", "data": {"files": [{"type": "image", "url": url}]}})
             await emitter({"type": "status", "data": {"description": f"Bild #{nr} erstellt", "done": True}})
