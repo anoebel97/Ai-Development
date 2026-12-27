@@ -1,0 +1,13 @@
+{
+  "tools": {
+    "LLM-Agent/image_edit.py": "image_edit",
+    "LLM-Agent/media_library.py": "media_library_v3"
+  },
+  "functions": {
+    "LLM-Agent/image_number_filter.py": "bildnummern",
+    "WG/Pipe-Body-Estimation.py": "combined_vision_analysis"
+  },
+  "models": [
+    "WG/models.json"
+  ]
+}

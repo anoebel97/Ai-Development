@@ -249,3 +249,34 @@ Datei angeben. ComfyUI läuft separat und wird nicht mitgestartet.
 4. Die Dateien aus [LLM-Agent/](LLM-Agent/) und [WG/](WG/) in Open WebUI als Tools, Filter bzw.
    Pipes importieren und die Valves eintragen: Pfade zur Bibliothek, ComfyUI-URL, Workflow-JSON
    und Modell-IDs.
+
+## Sync mit Open WebUI
+
+Open WebUI speichert Tools, Filter und Modelle in seiner SQLite-Datenbank, nicht als Dateien.
+Damit Änderungen an den Repo-Dateien nicht jedes Mal von Hand importiert werden müssen, gibt es
+den Container `openwebui-sync` ([sync/](sync/)). Er beobachtet die in
+[sync/mapping.json](sync/mapping.json) genannten Dateien und pusht Änderungen über die REST-API
+von Open WebUI. Valves und Zugriffsrechte bleiben dabei erhalten.
+
+Einmalig einrichten:
+
+1. In Open WebUI unter **Admin -> Einstellungen -> API-Keys** die API-Keys aktivieren und einen
+   Key erzeugen.
+2. Den Key in der [.env](.env) als `OPENWEBUI_API_KEY` eintragen (alternativ
+   `OPENWEBUI_EMAIL` und `OPENWEBUI_PASSWORD` für Login per Passwort).
+3. Den Sidecar starten:
+
+   ```powershell
+   docker compose up -d openwebui-sync
+   ```
+
+Ab dann wird jede gespeicherte Änderung an den gemappten Dateien innerhalb von `SYNC_INTERVAL`
+Sekunden nach Open WebUI gepusht. Manuell geht es auch:
+
+```powershell
+docker compose run --rm openwebui-sync python /sync/openwebui_sync.py --once
+docker compose run --rm openwebui-sync python /sync/openwebui_sync.py --pull
+```
+
+`--pull` exportiert den aktuellen Stand aus Open WebUI zurück in die Repo-Dateien (z. B. um
+Änderungen aus der Web-UI zu übernehmen).

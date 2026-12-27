@@ -41,6 +41,25 @@ services:
     networks:
       - ai-net
 
+  openwebui-sync:
+    build: ./sync
+    container_name: ai-sync
+    restart: unless-stopped
+    volumes:
+      - ./LLM-Agent:/repo/LLM-Agent:ro
+      - ./WG:/repo/WG:ro
+      - openwebui-sync-state:/state
+    environment:
+      - OPENWEBUI_URL=http://open-webui:8080
+      - OPENWEBUI_API_KEY=${OPENWEBUI_API_KEY:-}
+      - OPENWEBUI_EMAIL=${OPENWEBUI_EMAIL:-}
+      - OPENWEBUI_PASSWORD=${OPENWEBUI_PASSWORD:-}
+      - SYNC_INTERVAL=${SYNC_INTERVAL:-5}
+    depends_on:
+      - open-webui
+    networks:
+      - ai-net
+
 networks:
   ai-net:
     driver: bridge
@@ -49,4 +68,5 @@ volumes:
   open-webui-data:
     external: true
     name: localai_open-webui-data
+  openwebui-sync-state:
   pipelines-data:
