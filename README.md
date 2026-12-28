@@ -138,6 +138,14 @@ Zusätzlich gibt es Werkzeuge wie `browse_folder`, `find_files` und `lookup_tags
 nachschlagen). Geplant ist, `peek_images` mit `image_number_filter` zu verbinden, um auch alte
 Bilder wieder referenzieren zu können.
 
+`search_similar` findet ähnliche Bilder zu einem vorhandenen Bild (Bild→Bild). Als Vergleichsbild
+dient entweder ein Bibliothekspfad (`paths`) oder eine Chat-Bildnummer (`chat_image`, z. B. aus
+`peek_chat_images`). Das Tool bettet das Vergleichsbild mit demselben SigLIP2-Vision-Modell wie
+der Tagger ein (`EMBED_VISION_FILE`, Standard `onnx/vision_model_quantized.onnx`) und vergleicht
+es per Cosine-Ähnlichkeit mit der Spalte `embedding` – eine neue Spalte oder ein Re-Index ist
+nicht nötig. Die Chat-Bilder liest es aus dem `image_edit`-Ordner (`CHAT_STATE_DIR`, Standard
+`/app/backend/data/image_edit`).
+
 Dazu gehört das Modell `Media Library` aus [WG/models.json](WG/models.json). Sein Systemprompt
 weist das LLM an, die Tags nur als Schätzung zu behandeln, Bilder bei genauer Prüfung selbst mit
 `peek_images` anzusehen und angezeigte Bilder nicht noch einmal im Chat auszugeben.

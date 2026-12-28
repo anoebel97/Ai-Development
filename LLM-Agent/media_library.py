@@ -57,7 +57,11 @@ class Tools:
         EMBED_REPO: str = Field("onnx-community/siglip2-base-patch16-224-ONNX",
                                 description="HF-Repo mit dem SigLIP2-Textmodell (muss zum Bildmodell des Taggers passen)")
         EMBED_TEXT_FILE: str = Field("onnx/text_model_quantized.onnx", description="Textmodell-Datei im Repo")
+        EMBED_VISION_FILE: str = Field("onnx/vision_model_quantized.onnx",
+                                       description="Vision-Modell-Datei im Repo (muss zum Tagger passen)")
         EMBED_TOKENIZER_FILE: str = Field("tokenizer.json", description="Tokenizer-Datei im Repo")
+        CHAT_STATE_DIR: str = Field("/app/backend/data/image_edit",
+                                    description="Ordner mit den nummerierten Chat-Bildern (wie im Tool Image Edit)")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -65,6 +69,7 @@ class Tools:
         self._vocab_cache = None
         self._emb_model = None
         self._emb_cache = None
+        self._vision_model = None
 
     # ---------- Helfer ----------
     def _db(self) -> sqlite3.Connection:
@@ -239,6 +244,34 @@ class Tools:
         v = sess.run(None, {"input_ids": ids})[1]
         return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-12)
 
+    def _vision(self):
+        """Lädt das SigLIP2-Vision-Modell einmalig (lazy)."""
+        if self._vision_model is not None:
+            return self._vision_model
+        try:
+            import onnxruntime as ort
+            from huggingface_hub import hf_hub_download
+        except Exception as e:
+            raise RuntimeError(f"Embedding-Abhängigkeiten fehlen: {e}") from e
+        mdl_path = hf_hub_download(self.valves.EMBED_REPO, self.valves.EMBED_VISION_FILE)
+        sess = ort.InferenceSession(mdl_path, providers=ort.get_available_providers())
+        self._vision_model = (sess, sess.get_inputs()[0].name)
+        return self._vision_model
+
+    def _image_emb(self, path: Path):
+        """Bild-Embedding wie im Tagger (RGB, 224x224, (x-0.5)/0.5, NCHW, L2-normalisiert)."""
+        import numpy as np
+        sess, inp = self._vision()
+        with Image.open(path) as im:
+            im = im.convert("RGBA")
+            bg = Image.new("RGBA", im.size, "WHITE")
+            bg.alpha_composite(im)
+            im = bg.convert("RGB").resize((224, 224), Image.BILINEAR)
+        x = np.asarray(im, dtype=np.float32) / 255.0
+        x = ((x - 0.5) / 0.5).transpose(2, 0, 1)[None]
+        v = sess.run(None, {inp: x})[1][0].astype(np.float32)
+        return v / (np.linalg.norm(v) + 1e-12)
+
     def _image_embeddings(self, con):
         """(Pfade, Matrix) aller Bilder mit Embedding; gecacht bis sich die DB ändert."""
         import numpy as np
@@ -265,6 +298,30 @@ class Tools:
         sc = V @ q
         order = np.argsort(-sc)[:limit]
         return [(paths[i], float(sc[i])) for i in order], len(paths)
+
+    def _similar(self, con, q, limit: int, skip: str = ""):
+        import numpy as np
+        paths, V = self._image_embeddings(con)
+        if V is None:
+            return [], 0
+        sc = V @ q
+        order = np.argsort(-sc)
+        out = []
+        for i in order:
+            if paths[i] == skip:
+                continue
+            out.append((paths[i], float(sc[i])))
+            if len(out) >= limit:
+                break
+        return out, len(paths)
+
+    def _chat_image(self, chat_id: str, number: int) -> Path:
+        """Bild aus dem Chat-Ordner von Image Edit (1.png, 2.png, ...)."""
+        folder = Path(self.valves.CHAT_STATE_DIR) / re.sub(r"[^\w-]", "_", chat_id or "ohne_chat")
+        p = folder / f"{int(number)}.png"
+        if not p.is_file():
+            raise ValueError(f"Chat-Bild #{number} nicht gefunden.")
+        return p
 
     async def _display(self, paths, px: int, emitter):
         """Alle Bilder in EINEM Event an den Chat schicken."""
@@ -392,6 +449,66 @@ class Tools:
         finally:
             con.close()
         lines = [f"Semantische Suche '{q}': {len(hits)} Treffer (von {total} Bildern mit Embedding)."]
+        for p, s in hits:
+            t = [x.strip() for x in tags.get(p, "").split(",") if x.strip()]
+            lines.append(f"- {p} | Ähnlichkeit: {s:.3f} | Tags: {', '.join(t[:self.valves.TAGS_IN_RESULT]) or '-'}")
+        return "\n".join(lines)
+
+    async def search_similar(self, paths: Optional[List[str]] = None, chat_image: int = 0,
+                             count: int = 20, offset: int = 0,
+                             exclude: Optional[List[str]] = None,
+                             __chat_id__: str = None) -> str:
+        """
+        Findet Bilder in der Bibliothek, die einem Vergleichsbild ähnlich sehen (Bild→Bild über
+        SigLIP2-Embeddings). Gut für "mehr wie dieses", gleiche Person/Motiv/Stimmung, Varianten
+        oder ähnliche Posen. Das Vergleichsbild kommt entweder aus der Bibliothek (paths) oder
+        aus dem Chat (chat_image = Nummer aus peek_chat_images). Zeigt dem Nutzer NICHTS an
+        (dafür show_images). Die Ähnlichkeitswerte sind nur eine relative Reihenfolge, keine
+        absolute Schwelle — prüfe die Treffer mit peek_images.
+        :param paths: Bibliothekspfade als Vergleichsbild (einer oder mehrere; gekürzte Namen werden zugeordnet)
+        :param chat_image: Nummer eines Chat-Bildes als Vergleichsbild (0 = keins)
+        :param count: Wie viele Treffer zurückgegeben werden
+        :param offset: Überspringt die ersten N Treffer (zum Weiterblättern)
+        :param exclude: Pfade, die nicht erneut vorkommen sollen
+        """
+        count = max(1, min(int(count or 20), self.valves.MAX_LIST))
+        offset = max(0, int(offset or 0))
+        excl = {self._norm(x) for x in self._list(exclude)}
+        ok, bad, notes = self._resolve(paths or [])
+        if not ok and not chat_image:
+            return f"Kein Vergleichsbild. Nicht gefunden: {'; '.join(bad) or '-'}"
+        try:
+            if chat_image:
+                src = self._chat_image(__chat_id__, chat_image)
+                label = f"Chat-Bild #{chat_image}"
+                skip = ""
+            else:
+                src = self._abs(ok[0])
+                label = ok[0]
+                skip = ok[0]
+            q = self._image_emb(src)
+        except Exception as e:
+            return f"Vergleichsbild konnte nicht eingebettet werden: {e}"
+        if len(ok) > 1:
+            notes.append(f"nur das erste Vergleichsbild verwendet: {ok[0]}")
+        con = self._db()
+        try:
+            hits, total = self._similar(con, q, count + offset + len(excl) + 50, skip)
+            if not hits:
+                return ("Keine Embeddings in der Datenbank. Der Tagger muss mit EMBED=1 laufen "
+                        "und die Spalte embedding füllen.")
+            hits = [h for h in hits if h[0] not in excl][offset: offset + count]
+            if not hits:
+                return f"Keine (weiteren) ähnlichen Bilder zu {label}."
+            hit_paths = [h[0] for h in hits]
+            marks = ",".join("?" * len(hit_paths))
+            tags = {r[0]: (r[1] or "") for r in con.execute(
+                f"SELECT path, tags FROM images WHERE path IN ({marks})", hit_paths)}
+        finally:
+            con.close()
+        lines = [f"Ähnlich zu {label}: {len(hits)} Treffer (von {total} Bildern mit Embedding)."]
+        if notes:
+            lines.append("Zugeordnet: " + "; ".join(notes))
         for p, s in hits:
             t = [x.strip() for x in tags.get(p, "").split(",") if x.strip()]
             lines.append(f"- {p} | Ähnlichkeit: {s:.3f} | Tags: {', '.join(t[:self.valves.TAGS_IN_RESULT]) or '-'}")
