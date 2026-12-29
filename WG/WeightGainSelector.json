@@ -1,0 +1,173 @@
+{
+  "264": {
+    "inputs": {
+      "image": "9.PNG"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "267": {
+    "inputs": {
+      "images": [
+        "266:222",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Preview Image"
+    }
+  },
+  "265:229": {
+    "inputs": {
+      "unpack_slot": 0,
+      "model": [
+        "265:234",
+        0
+      ],
+      "clip": [
+        "265:234",
+        1
+      ],
+      "vae": [
+        "265:230",
+        2
+      ]
+    },
+    "class_type": "WASBusNodeDynamic",
+    "_meta": {
+      "title": "Bus Node (Dynamic)"
+    }
+  },
+  "265:234": {
+    "inputs": {
+      "lora_name": "Immobile_USSBBW_Concept_Lora_for_Illustrious-XL.safetensors",
+      "strength_model": 0.7,
+      "strength_clip": 0.8,
+      "model": [
+        "265:230",
+        0
+      ],
+      "clip": [
+        "265:230",
+        1
+      ]
+    },
+    "class_type": "LoraLoader",
+    "_meta": {
+      "title": "Load LoRA (Model and CLIP)"
+    }
+  },
+  "265:230": {
+    "inputs": {
+      "ckpt_name": "waiIllustriousSDXL_v170.safetensors"
+    },
+    "class_type": "CheckpointLoaderSimple",
+    "_meta": {
+      "title": "Load Checkpoint"
+    }
+  },
+  "266:219": {
+    "inputs": {
+      "unpack_slot": 0,
+      "bus": [
+        "265:229",
+        0
+      ]
+    },
+    "class_type": "WASBusNodeDynamic",
+    "_meta": {
+      "title": "Bus Node (Dynamic)"
+    }
+  },
+  "266:221": {
+    "inputs": {
+      "seed": 12412412421,
+      "steps": 30,
+      "cfg": 6,
+      "sampler_name": "dpmpp_2m_sde",
+      "scheduler": "karras",
+      "denoise": 0.75,
+      "model": [
+        "266:219",
+        1
+      ],
+      "positive": [
+        "266:240",
+        0
+      ],
+      "negative": [
+        "266:244",
+        0
+      ],
+      "latent_image": [
+        "266:241",
+        0
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "266:222": {
+    "inputs": {
+      "samples": [
+        "266:221",
+        0
+      ],
+      "vae": [
+        "266:219",
+        3
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "266:240": {
+    "inputs": {
+      "text": "hyper obese, ussbbw, feeding, immobile, sitting, long black hair",
+      "clip": [
+        "266:219",
+        2
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Prompt)"
+    }
+  },
+  "266:241": {
+    "inputs": {
+      "pixels": [
+        "264",
+        0
+      ],
+      "vae": [
+        "266:219",
+        3
+      ]
+    },
+    "class_type": "VAEEncode",
+    "_meta": {
+      "title": "VAE Encode"
+    }
+  },
+  "266:244": {
+    "inputs": {
+      "text": "",
+      "clip": [
+        "266:219",
+        2
+      ]
+    },
+    "class_type": "CLIPTextEncode",
+    "_meta": {
+      "title": "CLIP Text Encode (Prompt)"
+    }
+  }
+}

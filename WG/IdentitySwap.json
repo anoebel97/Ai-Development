@@ -1,0 +1,304 @@
+{
+  "1": {
+    "inputs": {
+      "image": "ComfyUI_temp_ooldk_00001_.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "2": {
+    "inputs": {
+      "image": "9.png"
+    },
+    "class_type": "LoadImage",
+    "_meta": {
+      "title": "Load Image"
+    }
+  },
+  "3": {
+    "inputs": {
+      "width": 512,
+      "height": 512,
+      "red": 255,
+      "green": 255,
+      "blue": 255,
+      "divisible_by": 8,
+      "batch_size": 1
+    },
+    "class_type": "Image Blank",
+    "_meta": {
+      "title": "Image Blank"
+    }
+  },
+  "416": {
+    "inputs": {
+      "images": [
+        "403:44",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Preview Image"
+    }
+  },
+  "402:229": {
+    "inputs": {
+      "unpack_slot": 0,
+      "model": [
+        "402:397",
+        0
+      ],
+      "clip": [
+        "402:395",
+        0
+      ],
+      "vae": [
+        "402:396",
+        0
+      ]
+    },
+    "class_type": "WASBusNodeDynamic",
+    "_meta": {
+      "title": "Bus Node (Dynamic)"
+    }
+  },
+  "402:394": {
+    "inputs": {
+      "unet_name": "minimax_h3_image_pruned_int8_convrot.safetensors",
+      "weight_dtype": "default"
+    },
+    "class_type": "UNETLoader",
+    "_meta": {
+      "title": "Load Diffusion Model"
+    }
+  },
+  "402:395": {
+    "inputs": {
+      "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+      "type": "minimax",
+      "device": "default"
+    },
+    "class_type": "CLIPLoader",
+    "_meta": {
+      "title": "Load CLIP"
+    }
+  },
+  "402:396": {
+    "inputs": {
+      "vae_name": "minimax_h3_image_vae_fp16.safetensors"
+    },
+    "class_type": "VAELoader",
+    "_meta": {
+      "title": "Load VAE"
+    }
+  },
+  "402:397": {
+    "inputs": {
+      "lora_name": "h3_image_character_swap_v1.safetensors",
+      "strength_model": 1.0000000000000002,
+      "model": [
+        "402:394",
+        0
+      ]
+    },
+    "class_type": "LoraLoaderModelOnly",
+    "_meta": {
+      "title": "Load LoRA"
+    }
+  },
+  "403:44": {
+    "inputs": {
+      "samples": [
+        "403:45",
+        0
+      ],
+      "vae": [
+        "403:399",
+        3
+      ]
+    },
+    "class_type": "VAEDecode",
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "403:45": {
+    "inputs": {
+      "seed": 957905645460442,
+      "steps": 6,
+      "cfg": 1,
+      "sampler_name": "euler",
+      "scheduler": "simple",
+      "denoise": 1,
+      "model": [
+        "403:399",
+        1
+      ],
+      "positive": [
+        "403:47",
+        0
+      ],
+      "negative": [
+        "403:46",
+        0
+      ],
+      "latent_image": [
+        "403:47",
+        1
+      ]
+    },
+    "class_type": "KSampler",
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "403:46": {
+    "inputs": {
+      "conditioning": [
+        "403:47",
+        0
+      ]
+    },
+    "class_type": "ConditioningZeroOut",
+    "_meta": {
+      "title": "Conditioning Zero Out"
+    }
+  },
+  "403:47": {
+    "inputs": {
+      "prompt": "Replace the person in <Picture 1> with the character from <Picture 2> and replace the background with the exact background, setting, and lighting from <Picture 2>, while keeping <Picture 1>'s exact pose, camera angle, and large, heavy belly proportions.\n",
+      "width": 1728,
+      "height": 2304,
+      "clip": [
+        "403:399",
+        2
+      ],
+      "vae": [
+        "403:399",
+        3
+      ],
+      "images.image_0": [
+        "403:48",
+        0
+      ],
+      "images.image_1": [
+        "403:54",
+        0
+      ],
+      "images.image_2": [
+        "403:56",
+        0
+      ]
+    },
+    "class_type": "MiniMaxH3ImageConditioning",
+    "_meta": {
+      "title": "MiniMax H3 Image Conditioning"
+    }
+  },
+  "403:48": {
+    "inputs": {
+      "resize_type": "scale to multiple",
+      "resize_type.multiple": 32,
+      "scale_method": "area",
+      "input": [
+        "403:50",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:50": {
+    "inputs": {
+      "resize_type": "scale total pixels",
+      "resize_type.megapixels": 4,
+      "scale_method": "area",
+      "input": [
+        "1",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:54": {
+    "inputs": {
+      "resize_type": "scale to multiple",
+      "resize_type.multiple": 32,
+      "scale_method": "area",
+      "input": [
+        "403:55",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:55": {
+    "inputs": {
+      "resize_type": "scale total pixels",
+      "resize_type.megapixels": 4,
+      "scale_method": "area",
+      "input": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:56": {
+    "inputs": {
+      "resize_type": "scale to multiple",
+      "resize_type.multiple": 32,
+      "scale_method": "area",
+      "input": [
+        "403:57",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:57": {
+    "inputs": {
+      "resize_type": "scale total pixels",
+      "resize_type.megapixels": 4,
+      "scale_method": "area",
+      "input": [
+        "3",
+        0
+      ]
+    },
+    "class_type": "ResizeImageMaskNode",
+    "_meta": {
+      "title": "Resize Image/Mask"
+    }
+  },
+  "403:399": {
+    "inputs": {
+      "unpack_slot": 0,
+      "bus": [
+        "402:229",
+        0
+      ]
+    },
+    "class_type": "WASBusNodeDynamic",
+    "_meta": {
+      "title": "Bus Node (Dynamic)"
+    }
+  }
+}
